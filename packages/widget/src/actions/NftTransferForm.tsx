@@ -91,6 +91,19 @@ export function NftTransferForm({
 		[mode, recipientsText]
 	);
 
+	/**
+	 * The DID the typed recipient resolves to, echoed under the field.
+	 *
+	 * An EVM address is re-cased to its EIP-55 checksum, and THAT string is
+	 * the account the NFT lands in. Showing it is the sender's only chance to
+	 * check the destination — an NFT transfer cannot be reversed.
+	 */
+	const resolvedTo = useMemo(() => {
+		if (mode !== 'single') return null;
+		const r = resolveMagiAccount(to);
+		return r.ok ? `Sending to ${r.did}` : null;
+	}, [mode, to]);
+
 	const validation = useMemo(() => {
 		if (mode === 'single') {
 			const recipient = resolveMagiAccount(to);
@@ -245,6 +258,7 @@ export function NftTransferForm({
 							placeholder="username, 0x… or bc1…"
 							disabled={submitting}
 						/>
+						{resolvedTo && <p className="magi-token-resolved">{resolvedTo}</p>}
 					</Field>
 					{!item.isUnique && (
 						<Field label="Amount" hint={`Number of tokens to send (max ${item.balance}).`}>

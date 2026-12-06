@@ -131,8 +131,10 @@ export function TokenTransferForm({
 	}, [mode, recipients, parsedRaw, balance]);
 
 	const validation = useMemo(() => {
-		if (parsedRaw === null)
-			return { ok: false, err: amountStr ? 'Amount must be > 0' : null };
+		// The RECIPIENT is checked before the amount, deliberately. With the
+		// amount first, an address that fails its checksum showed no message at
+		// all until an amount had been typed — the one error the sender most
+		// needs to see, hidden behind an unrelated empty field.
 		if (mode === 'single') {
 			const recipient = resolveMagiAccount(to);
 			if (!recipient.ok)
@@ -140,6 +142,10 @@ export function TokenTransferForm({
 				// gets the resolver's own reason, which names what is wrong with
 				// the address rather than just calling it invalid.
 				return { ok: false, err: to.trim().length === 0 ? null : recipient.error };
+		}
+		if (parsedRaw === null)
+			return { ok: false, err: amountStr ? 'Amount must be > 0' : null };
+		if (mode === 'single') {
 			if (parsedRaw > balance)
 				return {
 					ok: false,
