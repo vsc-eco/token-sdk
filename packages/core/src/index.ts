@@ -6,6 +6,15 @@ export {
 	isValidHiveUsername
 } from './ops/vsc.js';
 export {
+	resolveMagiAccount,
+	normalizeMagiAccount,
+	isValidMagiAccount,
+	toChecksumAddress,
+	BTC_MAINNET_CAIP,
+	BTC_TESTNET_CAIP
+} from './ops/account.js';
+export type { MagiAccountKind, ResolvedAccount, AccountResolution } from './ops/account.js';
+export {
 	buildNftInit,
 	buildNftMint,
 	buildNftTransfer,

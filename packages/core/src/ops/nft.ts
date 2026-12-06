@@ -1,5 +1,8 @@
 import type { CustomJsonOp, MagiNetwork, VscCall } from '../types/index.js';
-import { buildVscCallOp, normalizeHiveAccount } from './vsc.js';
+import { buildVscCallOp } from './vsc.js';
+// See the note in token.ts: an NFT recipient can be an Ethereum or Bitcoin
+// wallet, and the contract stores the DID it is handed without normalising it.
+import { normalizeMagiAccount } from './account.js';
 
 /**
  * Operation builders for the Magi NFT (ERC-1155) contract.
@@ -118,7 +121,7 @@ export interface NftMintParams {
 }
 export function buildNftMint(ctx: NftOpContext, p: NftMintParams): NftOpBundle {
 	const payload: Record<string, unknown> = {
-		to: normalizeHiveAccount(p.to),
+		to: normalizeMagiAccount(p.to),
 		id: p.id,
 		amount: p.amount,
 		data: p.data ?? ''
@@ -144,8 +147,8 @@ export interface NftTransferParams {
 }
 export function buildNftTransfer(ctx: NftOpContext, p: NftTransferParams): NftOpBundle {
 	return bundle(ctx, 'safeTransferFrom', {
-		from: normalizeHiveAccount(p.from),
-		to: normalizeHiveAccount(p.to),
+		from: normalizeMagiAccount(p.from),
+		to: normalizeMagiAccount(p.to),
 		id: p.tokenId,
 		amount: p.amount,
 		data: p.data ?? ''
@@ -165,8 +168,8 @@ export function buildNftBatchTransfer(ctx: NftOpContext, p: NftBatchTransferPara
 		throw new Error('buildNftBatchTransfer: ids.length must equal amounts.length');
 	}
 	return bundle(ctx, 'safeBatchTransferFrom', {
-		from: normalizeHiveAccount(p.from),
-		to: normalizeHiveAccount(p.to),
+		from: normalizeMagiAccount(p.from),
+		to: normalizeMagiAccount(p.to),
 		ids: p.ids,
 		amounts: p.amounts,
 		data: p.data ?? ''
@@ -181,7 +184,7 @@ export interface NftBurnParams {
 }
 export function buildNftBurn(ctx: NftOpContext, p: NftBurnParams): NftOpBundle {
 	return bundle(ctx, 'burn', {
-		from: normalizeHiveAccount(p.from),
+		from: normalizeMagiAccount(p.from),
 		id: p.tokenId,
 		amount: p.amount
 	});
@@ -198,7 +201,7 @@ export function buildNftBurnBatch(ctx: NftOpContext, p: NftBurnBatchParams): Nft
 		throw new Error('buildNftBurnBatch: ids.length must equal amounts.length');
 	}
 	return bundle(ctx, 'burnBatch', {
-		from: normalizeHiveAccount(p.from),
+		from: normalizeMagiAccount(p.from),
 		ids: p.ids,
 		amounts: p.amounts
 	});
@@ -211,7 +214,7 @@ export interface NftSetApprovalForAllParams {
 }
 export function buildNftSetApprovalForAll(ctx: NftOpContext, p: NftSetApprovalForAllParams): NftOpBundle {
 	return bundle(ctx, 'setApprovalForAll', {
-		operator: normalizeHiveAccount(p.operator),
+		operator: normalizeMagiAccount(p.operator),
 		approved: p.approved
 	});
 }
@@ -224,7 +227,7 @@ export interface NftApproveParams {
 }
 export function buildNftApprove(ctx: NftOpContext, p: NftApproveParams): NftOpBundle {
 	return bundle(ctx, 'approve', {
-		spender: normalizeHiveAccount(p.spender),
+		spender: normalizeMagiAccount(p.spender),
 		id: p.tokenId,
 		amount: p.amount
 	});
@@ -279,7 +282,7 @@ export function buildNftSetCollectionMetadata(
 
 /** Owner-only: hand the contract over to `newOwner`. */
 export function buildNftChangeOwner(ctx: NftOpContext, p: { newOwner: string }): NftOpBundle {
-	return bundle(ctx, 'changeOwner', { newOwner: normalizeHiveAccount(p.newOwner) });
+	return bundle(ctx, 'changeOwner', { newOwner: normalizeMagiAccount(p.newOwner) });
 }
 
 /** Owner-only: pause / unpause all transfers. */

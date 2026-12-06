@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { isValidHiveUsername, normalizeHiveAccount, type NftItem } from '@vsc.eco/token-core';
+import { resolveMagiAccount, normalizeMagiAccount, type NftItem } from '@vsc.eco/token-core';
 import type { NftClient, NftOpBundle } from '@vsc.eco/token-sdk';
 import { BroadcastResult } from '../components/BroadcastResult.js';
 import { Field, TextInput } from '../components/Field.js';
@@ -41,7 +41,7 @@ function parseRecipients(raw: string): string[] {
 	const seen = new Set<string>();
 	const out: string[] = [];
 	for (const part of raw.split(/[\s,;]+/).filter(Boolean)) {
-		const norm = normalizeHiveAccount(part);
+		const norm = normalizeMagiAccount(part);
 		if (seen.has(norm)) continue;
 		seen.add(norm);
 		out.push(norm);
@@ -77,7 +77,7 @@ export function NftBatchTransferForm({
 	onClose
 }: NftBatchTransferFormProps) {
 	const [mode, setMode] = useState<Mode>('same');
-	const [to, setTo] = useState('hive:');
+	const [to, setTo] = useState('');
 	const [recipientsText, setRecipientsText] = useState('');
 	const [rows, setRows] = useState<SelectedRow[]>(() =>
 		items.map((it) => ({
@@ -141,21 +141,21 @@ export function NftBatchTransferForm({
 			if (n > r.balance) return { ok: false, err: `Amount exceeds balance for ${r.tokenId}` };
 		}
 		if (mode === 'same') {
-			if (!isValidHiveUsername(to))
-				return {
-					ok: false,
-					err: to.replace(/^hive:/, '').length === 0 ? null : 'Invalid Hive username'
-				};
+			const recipient = resolveMagiAccount(to);
+			if (!recipient.ok)
+				// An empty field is not an error worth shouting about; anything
+				// else gets the resolver's own reason.
+				return { ok: false, err: to.trim().length === 0 ? null : recipient.error };
 			return { ok: true, err: null as string | null };
 		}
 		// distribute
 		if (recipients.length === 0)
 			return { ok: false, err: 'Add at least one recipient.' };
-		const invalid = recipients.filter((r) => !isValidHiveUsername(r));
+		const invalid = recipients.filter((r) => !resolveMagiAccount(r).ok);
 		if (invalid.length)
 			return {
 				ok: false,
-				err: `Invalid username${invalid.length === 1 ? '' : 's'}: ${invalid.join(', ')}`
+				err: `Invalid recipient${invalid.length === 1 ? '' : 's'}: ${invalid.join(', ')}`
 			};
 		if (recipients.length !== totalUnits) {
 			return {
@@ -283,8 +283,10 @@ export function NftBatchTransferForm({
 				<Field label="Recipient" hint="All selected tokens go to this Hive account.">
 					<TextInput
 						value={to}
-						onChange={(v) => setTo(normalizeHiveAccount(v))}
-						placeholder="hive:username"
+						// Raw, not normalised per keystroke: the old handler turned
+						// the first character of an address into `hive:0`.
+						onChange={setTo}
+						placeholder="username, 0x… or bc1…"
 						disabled={submitting}
 					/>
 				</Field>
@@ -299,7 +301,7 @@ export function NftBatchTransferForm({
 							onChange={(e) =>
 								setRecipientsText((e.target as HTMLTextAreaElement).value)
 							}
-							placeholder="@alice bob hive:carol"
+							placeholder="@alice bob 0x1a2b… bc1q…"
 							disabled={submitting}
 							rows={3}
 							style={{

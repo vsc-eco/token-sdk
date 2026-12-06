@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { isValidHiveUsername, normalizeHiveAccount } from '@vsc.eco/token-core';
+import { resolveMagiAccount } from '@vsc.eco/token-core';
 import type { NftClient, NftCollection } from '@vsc.eco/token-sdk';
 import { BroadcastResult } from '../components/BroadcastResult.js';
 import { Field, TextInput } from '../components/Field.js';
@@ -141,8 +141,9 @@ export function NftMintForm({
 
 	const validation = useMemo(() => {
 		if (!tokenId.trim()) return { ok: false, err: null as string | null };
-		if (!isValidHiveUsername(to))
-			return { ok: false, err: to.replace(/^hive:/, '').length === 0 ? null : 'Invalid recipient' };
+		const recipient = resolveMagiAccount(to);
+		if (!recipient.ok)
+			return { ok: false, err: to.trim().length === 0 ? null : recipient.error };
 		const n = parseInt(amount, 10);
 		if (!Number.isFinite(n) || n <= 0) return { ok: false, err: amount ? 'Amount must be > 0' : null };
 		if (maxSupply.trim()) {
@@ -195,7 +196,7 @@ export function NftMintForm({
 			<Field label="Recipient" hint="Account that receives the minted token(s).">
 				<TextInput
 					value={to}
-					onChange={(v) => setTo(normalizeHiveAccount(v))}
+					onChange={setTo}
 					placeholder="hive:username"
 					disabled={submitting}
 				/>

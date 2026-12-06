@@ -858,6 +858,18 @@
 	line-height: 1.4;
 }
 
+/* The DID a typed recipient resolves to, echoed under the field.
+   Monospace and breakable: it is an address the sender is being asked to
+   check character by character, and it is longer than the field. */
+.magi-token-resolved {
+	font-size: 0.65rem;
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	color: var(--magi-text-muted);
+	margin: 0.3rem 0 0;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
 /* ==== Toggle (segmented) ==== */
 .magi-token-toggle {
 	display: inline-flex;
