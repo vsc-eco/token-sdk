@@ -145,16 +145,157 @@ function parseUtcTs(s: string): number {
 }
 
 /**
+ * Trust limits for the ops a deployer returns.
+ *
+ * `substituteDeployerOps` hands its output straight to the user's wallet to
+ * be signed with their ACTIVE key, and the contents were chosen by a remote
+ * service. Without limits, a compromised or hostile deploy endpoint can ship
+ * back whatever it likes and the client will present it for signature at the
+ * one moment the user is expecting a signing prompt.
+ *
+ * The defaults match the Magi deployer's actual bundle: one
+ * `vsc.create_contract`, and a fee transfer to the gateway of no more than
+ * 100 units of TBD/HBD/HIVE. Override only when that bundle legitimately
+ * changes.
+ */
+export interface DeployerTransferLimits {
+	/** Accounts the deployer transfer leg is allowed to pay (lowercase). */
+	allowedRecipients?: string[];
+	/** Currencies (the asset symbol at the end of the amount string) the
+	 *  deployer transfer leg is allowed to pay in. */
+	allowedCurrencies?: string[];
+	/** Hard cap on the numeric portion of the amount (e.g. 100 means
+	 *  "10.000 HBD" is fine, "1000.000 HBD" is not). */
+	maxAmount?: number;
+	/**
+	 * `custom_json` ids the deployer is allowed to have the user sign.
+	 *
+	 * This is the leg that matters most. Hive `transfer` ops move L1 funds,
+	 * but VSC moves money through `custom_json` — `vsc.transfer` and
+	 * `vsc.withdraw` — and since the substitution step fills the signer into
+	 * `required_auths`, an unchecked id lets the endpoint return a withdrawal
+	 * authored by the user and have it signed with their active key.
+	 *
+	 * A real deploy is one `vsc.create_contract`, so that is all this allows.
+	 */
+	allowedCustomJsonIds?: string[];
+}
+
+const DEFAULT_TRANSFER_LIMITS: Required<DeployerTransferLimits> = {
+	allowedRecipients: ['vsc.gateway', 'vsc.testnet'],
+	allowedCurrencies: ['HBD', 'HIVE', 'TBD'],
+	maxAmount: 100,
+	allowedCustomJsonIds: ['vsc.create_contract']
+};
+
+/**
+ * Validate the deployer-returned `transfer` op against the trust limits.
+ * Throws on violation so the caller never broadcasts an attacker-shaped
+ * transfer. The Hive `amount` string format is `"X.XXX SYM"` (3 decimals
+ * for HBD/HIVE/TBD), which is the only form the upstream deployer emits.
+ */
+function validateDeployerTransfer(
+	to: string,
+	amountStr: string,
+	limits: Required<DeployerTransferLimits>
+): void {
+	const recipient = to.toLowerCase();
+	if (!limits.allowedRecipients.includes(recipient)) {
+		throw new Error(
+			`substituteDeployerOps: deployer transfer to "${to}" is not in the allowed-recipient list (${limits.allowedRecipients.join(', ')}) — refusing to sign a potentially malicious transfer`
+		);
+	}
+	const match = /^(\d+(?:\.\d+)?)\s+([A-Z]+)$/.exec(amountStr.trim());
+	if (!match) {
+		throw new Error(
+			`substituteDeployerOps: deployer transfer amount "${amountStr}" is not a recognized Hive amount (expected "<number> <SYMBOL>")`
+		);
+	}
+	const numeric = Number(match[1]);
+	const currency = match[2];
+	if (!limits.allowedCurrencies.includes(currency)) {
+		throw new Error(
+			`substituteDeployerOps: deployer transfer in "${currency}" is not in the allowed-currency list (${limits.allowedCurrencies.join(', ')})`
+		);
+	}
+	if (!Number.isFinite(numeric) || numeric < 0 || numeric > limits.maxAmount) {
+		throw new Error(
+			`substituteDeployerOps: deployer transfer amount ${numeric} ${currency} exceeds the safety cap of ${limits.maxAmount} — refusing to sign`
+		);
+	}
+}
+
+/**
+ * Validate a deployer-returned `custom_json` op against the trust limits.
+ *
+ * `requiredAuths` is checked AFTER `{{username}}` substitution, and must be
+ * exactly the signing user: this op has to be one the user authors for
+ * themselves. `requiredPostingAuths` must be empty, because a deploy is an
+ * active-authority action and a posting-auth op here would be a different
+ * operation wearing the deploy's clothes.
+ *
+ * What this does NOT check: the `json` payload. For `vsc.create_contract`
+ * that payload names the code CID the deployer built, and the client cannot
+ * recompute it here — so a hostile endpoint can still deploy code you did
+ * not ask for. That is a narrower problem than signing away the active key,
+ * and the fix for it is to verify the returned CID against the wasm the
+ * caller uploaded. Not attempted here.
+ */
+function validateDeployerCustomJson(
+	id: string,
+	requiredAuths: string[],
+	requiredPostingAuths: string[],
+	username: string,
+	limits: Required<DeployerTransferLimits>
+): void {
+	if (!limits.allowedCustomJsonIds.includes(id)) {
+		throw new Error(
+			`substituteDeployerOps: deployer custom_json id "${id}" is not in the allowed-id list (${limits.allowedCustomJsonIds.join(', ')}) — refusing to sign; a deploy only ever needs vsc.create_contract, so this op would be moving funds or changing state on your behalf`
+		);
+	}
+	if (requiredPostingAuths.length > 0) {
+		throw new Error(
+			`substituteDeployerOps: deployer custom_json "${id}" asks for posting auths (${requiredPostingAuths.join(', ')}) — a deploy is an active-authority action, refusing to sign`
+		);
+	}
+	if (requiredAuths.length !== 1 || requiredAuths[0] !== username) {
+		throw new Error(
+			`substituteDeployerOps: deployer custom_json "${id}" is authored by [${requiredAuths.join(', ')}] rather than the signing user "${username}" — refusing to sign`
+		);
+	}
+}
+
+/**
  * Substitute `{{username}}` placeholders inside the operations the
  * deployer returned with the actual Hive username, returning a clean
- * Hive-broadcast-ready array. Mirrors okinoko-terminal's substitution
- * step but keeps the typing tight.
+ * Hive-broadcast-ready array.
+ *
+ * Every leg is validated against `transferLimits` before it is handed back
+ * for signing, because the caller signs this bundle with their ACTIVE key
+ * and the deployer endpoint is the one that chose its contents:
+ *   - `custom_json`: the id must be on the allow-list (default:
+ *     `vsc.create_contract` only), it must carry no posting auths, and it
+ *     must be authored by the signing user.
+ *   - `transfer`: pay only `vsc.gateway`/`vsc.testnet`, in HBD/HIVE/TBD,
+ *     ≤100 units.
+ *   - anything else: refused outright rather than passed along.
+ *
+ * So a compromised deployer cannot smuggle a `vsc.transfer`, a
+ * `vsc.withdraw` or an arbitrary Hive transfer through this helper.
  */
 export function substituteDeployerOps(
 	operations: DeployerOp[],
 	username: string,
-	netId: MagiNetwork
+	netId: MagiNetwork,
+	transferLimits: DeployerTransferLimits = {}
 ): unknown[] {
+	const limits: Required<DeployerTransferLimits> = {
+		allowedRecipients: transferLimits.allowedRecipients ?? DEFAULT_TRANSFER_LIMITS.allowedRecipients,
+		allowedCurrencies: transferLimits.allowedCurrencies ?? DEFAULT_TRANSFER_LIMITS.allowedCurrencies,
+		maxAmount: transferLimits.maxAmount ?? DEFAULT_TRANSFER_LIMITS.maxAmount,
+		allowedCustomJsonIds:
+			transferLimits.allowedCustomJsonIds ?? DEFAULT_TRANSFER_LIMITS.allowedCustomJsonIds
+	};
 	const out: unknown[] = [];
 	for (const op of operations) {
 		if (op.type === 'custom_json') {
@@ -174,13 +315,24 @@ export function substituteDeployerOps(
 			} catch {
 				/* leave json as-is if it's not parseable */
 			}
+			// Validate the SUBSTITUTED auths: `{{username}}` only becomes an
+			// authorization once it is resolved to the account that signs.
+			const requiredAuths = d.required_auths.map((a) =>
+				a === '{{username}}' ? username : a
+			);
+			const requiredPostingAuths = d.required_posting_auths ?? [];
+			validateDeployerCustomJson(
+				d.id,
+				requiredAuths,
+				requiredPostingAuths,
+				username,
+				limits
+			);
 			out.push([
 				'custom_json',
 				{
-					required_auths: d.required_auths.map((a) =>
-						a === '{{username}}' ? username : a
-					),
-					required_posting_auths: d.required_posting_auths,
+					required_auths: requiredAuths,
+					required_posting_auths: requiredPostingAuths,
 					id: d.id,
 					json
 				}
@@ -192,16 +344,28 @@ export function substituteDeployerOps(
 				amount: string;
 				memo: string;
 			};
+			// Map the legacy testnet placeholder to the actual gateway account
+			// BEFORE validation so the allowed-recipients check sees the
+			// substituted account.
+			const to = d.to === 'vsc.testnet' ? 'vsc.gateway' : d.to;
+			validateDeployerTransfer(to, d.amount, limits);
 			out.push([
 				'transfer',
 				{
 					from: d.from === '{{username}}' ? username : d.from,
-					// Map the legacy testnet placeholder to the actual gateway account.
-					to: d.to === 'vsc.testnet' ? 'vsc.gateway' : d.to,
+					to,
 					amount: d.amount,
 					memo: d.memo
 				}
 			]);
+		} else {
+			// Previously dropped in silence, which is safe but mystifying: a
+			// deploy would come back missing a leg with nothing to explain it.
+			// Refuse loudly instead, so an endpoint that starts emitting a new
+			// op type is a visible failure rather than a broken deploy.
+			throw new Error(
+				`substituteDeployerOps: deployer returned an unsupported op type "${(op as { type?: string }).type}" — refusing to sign an op this client cannot validate`
+			);
 		}
 	}
 	return out;
