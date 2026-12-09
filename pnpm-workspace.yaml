@@ -1,7 +1,17 @@
 packages:
   - 'packages/*'
   - 'examples/*'
+# pnpm 11 approval for dependency build/install scripts.
+# esbuild fetches its platform binary; secp256k1 compiles a native addon;
+# core-js runs a (harmless) postinstall notice.
+#
+# These three were already approved in package.json's
+# `pnpm.onlyBuiltDependencies`, which is the pre-11 spelling. pnpm 11 reads
+# this file instead, and it was committed with the placeholder strings that
+# `pnpm approve-builds` writes, which are not booleans — so every build
+# failed with ERR_PNPM_IGNORED_BUILDS before reaching tsup. Same decision,
+# expressed where pnpm 11 looks for it. Mirrors market-sdk.
 allowBuilds:
-  core-js: set this to true or false
-  esbuild: set this to true or false
-  secp256k1: set this to true or false
+  core-js: true
+  esbuild: true
+  secp256k1: true
