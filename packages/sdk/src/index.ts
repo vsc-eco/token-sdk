@@ -88,6 +88,7 @@ export type {
 	DeployerClient,
 	DeployedCode,
 	DeployerOp,
+	DeployerTransferLimits,
 	DeployLogEntry,
 	DeployResult,
 	DeployTag,
