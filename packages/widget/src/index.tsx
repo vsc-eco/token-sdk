@@ -18,6 +18,16 @@ export {
 	type DeployContractType,
 	type ContractTemplate
 } from './MagiContractDeploy.js';
+export {
+	MagiContractUpdate,
+	type MagiContractUpdateProps
+} from './MagiContractUpdate.js';
+export {
+	useContractUpdates,
+	type ContractUpdateInfo,
+	type UseContractUpdatesParams,
+	type UseContractUpdatesResult
+} from './useContractUpdates.js';
 export { NftActionButton, type NftActionButtonProps } from './NftActionButton.js';
 export { NftTransferForm, type NftTransferFormProps } from './actions/NftTransferForm.js';
 export { NftBurnForm, type NftBurnFormProps } from './actions/NftBurnForm.js';

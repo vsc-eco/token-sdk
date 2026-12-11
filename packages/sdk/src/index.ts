@@ -59,6 +59,20 @@ export {
 	resolveGqlUrls
 } from '@vsc.eco/token-core';
 export { TokenAmount } from '@vsc.eco/token-core';
+export {
+	KNOWN_CONTRACT_CODES,
+	CODE_MANIFEST_GENERATED_AT,
+	findKnownContractCode,
+	isKnownContractCode,
+	knownContractCodes,
+	latestContractCode,
+	contractCodeStatus
+} from '@vsc.eco/token-core';
+export type {
+	ContractCodeTag,
+	KnownContractCode,
+	ContractCodeStatus
+} from '@vsc.eco/token-core';
 export { gqlFetchFailover, gqlFetchOne };
 export type { GqlFetchOptions };
 export type {
@@ -82,7 +96,9 @@ export {
 } from './nftProvider.js';
 export {
 	createDeployerClient,
-	substituteDeployerOps
+	substituteDeployerOps,
+	substituteUpdateOps,
+	UPDATE_CONTRACT_TX_FIELDS
 } from './deployer.js';
 export type {
 	DeployerClient,
@@ -92,10 +108,23 @@ export type {
 	DeployLogEntry,
 	DeployResult,
 	DeployTag,
+	ExpectedUpdate,
 	PrepareDeployParams,
+	PrepareUpdateParams,
 	PrepareDeployResponse,
 	CreateDeployerClientOptions
 } from './deployer.js';
+export { createContractProvider } from './contractProvider.js';
+export { evaluateContractUpdate } from './contractUpdate.js';
+export type {
+	ContractUpdateInput,
+	ContractUpdateEligibility
+} from './contractUpdate.js';
+export type {
+	ChainContract,
+	ContractProvider,
+	CreateContractProviderOptions
+} from './contractProvider.js';
 export type { NftProvider } from './nftProvider.js';
 export type { TokenProvider } from './tokenProvider.js';
 

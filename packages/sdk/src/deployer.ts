@@ -82,6 +82,36 @@ export interface PrepareDeployResponse {
 	deploymentId: string;
 }
 
+export interface PrepareUpdateParams {
+	/** The contract to update — `vsc1…`. */
+	contractId: string;
+	/** Pre-compiled wasm to upload. Mutually exclusive with `repo`. */
+	wasmFile?: Blob | File;
+	/** GitHub repo to rebuild from (e.g. `vsc-eco/magi_token-contract`). */
+	repo?: string;
+	/** Git branch — defaults to `main`. */
+	branch?: string;
+	/**
+	 * Contract name. NOT optional, and not a rename: `vsc.update_contract`
+	 * overwrites name and description with whatever the op carries, with no
+	 * `if != ""` guard of the kind it has for owner and code. Omit them and
+	 * the contract comes back from the timelock nameless. Pass the values the
+	 * chain holds today.
+	 */
+	name: string;
+	/** Contract description. Same overwrite rule as `name`. */
+	description: string;
+	/**
+	 * New owner, `hive:<account>` or a bare account. Leave unset to keep the
+	 * current one — this is a transfer, and a lasting one: a `did:` prefix, a
+	 * contract id or an account that does not exist all brick the contract,
+	 * because no signer can ever satisfy the owner check again.
+	 */
+	owner?: string;
+	/** Tag the built code is registered under on the deployer (`nft`, `token`). */
+	tag?: DeployTag;
+}
+
 export interface DeployerClient {
 	/** Healthcheck the deployer endpoint. */
 	checkHealth(): Promise<boolean>;
@@ -92,6 +122,21 @@ export interface DeployerClient {
 	 * the build. Subscribe via `subscribeLogs(deploymentId)`.
 	 */
 	prepareDeploy(params: PrepareDeployParams): Promise<PrepareDeployResponse>;
+	/**
+	 * Kick off an update of an existing contract. Same two-step shape as
+	 * `prepareDeploy` — the response carries a `deploymentId`, the build log
+	 * and the operations to sign arrive over `subscribeLogs`.
+	 *
+	 * The ops come back as a `vsc.update_contract` custom_json plus, when the
+	 * code changes, the 10 HBD deployment fee as a plain Hive transfer. That
+	 * fee is L1: it comes out of the signer's Hive balance, not their Magi
+	 * ledger, so an account with HBD on L2 and nothing on L1 cannot pay it.
+	 *
+	 * Validate the result with `substituteUpdateOps`, not
+	 * `substituteDeployerOps` — the update payload names a contract and an
+	 * owner, and both need checking before anyone signs.
+	 */
+	prepareUpdate(params: PrepareUpdateParams): Promise<PrepareDeployResponse>;
 	/**
 	 * Subscribe to the SSE log stream. Returns an unsubscribe function.
 	 * Callbacks fire in the order: many `onLog`, one `onResult`, one `onDone`
@@ -371,6 +416,198 @@ export function substituteDeployerOps(
 	return out;
 }
 
+/**
+ * The complete field set of a `vsc.update_contract` payload, as the node's
+ * `TxUpdateContract` defines it. `substituteUpdateOps` refuses a payload
+ * carrying anything else, so a field the client has no opinion about cannot
+ * ride along unexamined.
+ */
+export const UPDATE_CONTRACT_TX_FIELDS = [
+	'net_id',
+	'id',
+	'name',
+	'description',
+	'owner',
+	'runtime',
+	'code',
+	'storage_proof'
+] as const;
+
+/**
+ * What the caller asked the deployer for. `substituteUpdateOps` holds the
+ * returned payload against it, field by field.
+ */
+export interface ExpectedUpdate {
+	/** The contract the caller meant to update. */
+	contractId: string;
+	/** The name the caller sent, which the op must carry back verbatim. */
+	name: string;
+	/** The description the caller sent, likewise. */
+	description: string;
+	/**
+	 * Owner the contract should end up with: the CURRENT owner for an
+	 * ordinary code update, or the new one when a transfer is intended.
+	 * `hive:`-prefixed or bare, compared case-insensitively.
+	 */
+	owner: string;
+	/**
+	 * Code CIDs that may legitimately come back — normally the one published
+	 * build the caller is updating to, from `KNOWN_CONTRACT_CODES`.
+	 *
+	 * Pass `null` for a metadata-only update, where the op must carry no code
+	 * at all. Pass `undefined` to skip the check entirely, which leaves the
+	 * deployer free to choose the bytecode the user signs for; only do that
+	 * when the CID is verified some other way.
+	 */
+	code?: string[] | null;
+	/** Extra payload fields to tolerate, for a node newer than this SDK. */
+	extraAllowedFields?: string[];
+}
+
+function bareAccount(s: string): string {
+	return s.trim().replace(/^(@|hive:)+/, '').toLowerCase();
+}
+
+/**
+ * Validate the `vsc.update_contract` payload the deployer built.
+ *
+ * `substituteDeployerOps` checks the envelope — op type, custom_json id,
+ * auths, the fee transfer's recipient and amount. For an update that is not
+ * enough, because the payload itself is the dangerous part and the signer's
+ * active key is what signs it:
+ *
+ *   - `id` is the contract that gets rewritten. Unchecked, an endpoint could
+ *     answer a request about one of your contracts with an op against
+ *     another — you own both, so the chain accepts it.
+ *   - `owner` transfers the contract. It needs no fee and no code, so it is
+ *     the cheapest possible thing to smuggle into a bundle the user is
+ *     already expecting to sign, and it cannot be undone without the new
+ *     owner's cooperation.
+ *   - `name` / `description` are overwritten unconditionally by
+ *     `TxUpdateContract.ExecuteTx`, so dropping them is a silent erasure.
+ *   - `code` is the bytecode itself. The client cannot compute the CID from
+ *     the wasm the deployer built, so the only check available is "is this a
+ *     build we published" — which is what `expect.code` carries.
+ */
+function validateUpdatePayload(json: string, expect: ExpectedUpdate): void {
+	let payload: Record<string, unknown>;
+	try {
+		const parsed = JSON.parse(json);
+		if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+			throw new Error('not a JSON object');
+		}
+		payload = parsed as Record<string, unknown>;
+	} catch (err) {
+		throw new Error(
+			`substituteUpdateOps: vsc.update_contract payload is not a JSON object (${err instanceof Error ? err.message : String(err)}) — refusing to sign`
+		);
+	}
+
+	const allowed = new Set<string>([
+		...UPDATE_CONTRACT_TX_FIELDS,
+		...(expect.extraAllowedFields ?? [])
+	]);
+	const unknown = Object.keys(payload).filter((k) => !allowed.has(k));
+	if (unknown.length > 0) {
+		throw new Error(
+			`substituteUpdateOps: vsc.update_contract payload carries unrecognised field(s) ${unknown.join(', ')} — refusing to sign a payload this client cannot validate`
+		);
+	}
+
+	if (payload.id !== expect.contractId) {
+		throw new Error(
+			`substituteUpdateOps: the op updates contract "${String(payload.id)}" but the caller asked to update "${expect.contractId}" — refusing to sign`
+		);
+	}
+
+	// Compared as given: an update rewrites both verbatim, so a difference
+	// here is the deployer renaming the contract behind the caller's back.
+	if (payload.name !== expect.name) {
+		throw new Error(
+			`substituteUpdateOps: the op sets name "${String(payload.name)}" but the caller sent "${expect.name}" — refusing to sign; an update overwrites the name unconditionally`
+		);
+	}
+	if (payload.description !== expect.description) {
+		throw new Error(
+			`substituteUpdateOps: the op sets description "${String(payload.description)}" but the caller sent "${expect.description}" — refusing to sign; an update overwrites the description unconditionally`
+		);
+	}
+
+	// An empty/absent owner keeps the current one (the node guards it with
+	// `if tx.Owner != ""`), so that is as good as a match.
+	const owner = payload.owner;
+	if (owner !== undefined && owner !== null && owner !== '') {
+		if (typeof owner !== 'string' || bareAccount(owner) !== bareAccount(expect.owner)) {
+			throw new Error(
+				`substituteUpdateOps: the op transfers the contract to "${String(owner)}" rather than keeping it with "${expect.owner}" — refusing to sign an ownership change the caller did not ask for`
+			);
+		}
+	}
+
+	const code = payload.code;
+	if (expect.code === null) {
+		if (code !== undefined && code !== null && code !== '') {
+			throw new Error(
+				`substituteUpdateOps: the caller asked for a metadata-only update but the op replaces the code with "${String(code)}" — refusing to sign`
+			);
+		}
+		return;
+	}
+	if (expect.code === undefined) return;
+
+	if (typeof code !== 'string' || code === '') {
+		throw new Error(
+			'substituteUpdateOps: the caller asked for a code update but the op carries no code — refusing to sign'
+		);
+	}
+	if (!expect.code.includes(code)) {
+		throw new Error(
+			`substituteUpdateOps: the deployer built code "${code}", which is not among the builds the caller accepts (${expect.code.join(', ')}) — refusing to sign bytecode of unknown provenance`
+		);
+	}
+	if (payload.runtime !== undefined && payload.runtime !== 'go') {
+		throw new Error(
+			`substituteUpdateOps: the op asks for runtime "${String(payload.runtime)}"; this client only validates the "go" runtime — refusing to sign`
+		);
+	}
+}
+
+/**
+ * `substituteDeployerOps` for the update path: same envelope validation,
+ * plus `validateUpdatePayload` over the `vsc.update_contract` body, and the
+ * allowed custom_json id defaulted to `vsc.update_contract` instead of
+ * `vsc.create_contract`.
+ *
+ * Returns the broadcast-ready ops. Throws, without returning anything, if
+ * any leg fails a check — a partially-trusted bundle is not something to
+ * hand back for signing.
+ */
+export function substituteUpdateOps(
+	operations: DeployerOp[],
+	username: string,
+	netId: MagiNetwork,
+	expect: ExpectedUpdate,
+	transferLimits: DeployerTransferLimits = {}
+): unknown[] {
+	let sawUpdate = false;
+	for (const op of operations) {
+		if (op.type !== 'custom_json') continue;
+		const d = op.data as { id?: string; json?: string };
+		if (d.id !== 'vsc.update_contract') continue;
+		sawUpdate = true;
+		validateUpdatePayload(d.json ?? '', expect);
+	}
+	if (!sawUpdate) {
+		throw new Error(
+			'substituteUpdateOps: the deployer returned no vsc.update_contract op — refusing to sign a bundle that does not contain the update it was asked for'
+		);
+	}
+	return substituteDeployerOps(operations, username, netId, {
+		...transferLimits,
+		allowedCustomJsonIds: transferLimits.allowedCustomJsonIds ?? ['vsc.update_contract']
+	});
+}
+
 export function createDeployerClient(
 	opts: CreateDeployerClientOptions
 ): DeployerClient {
@@ -431,6 +668,36 @@ export function createDeployerClient(
 		const data = (await res.json()) as { deployment_id?: string; error?: string };
 		if (data.error) throw new Error(`prepareDeploy: ${data.error}`);
 		if (!data.deployment_id) throw new Error('prepareDeploy: missing deployment_id in response');
+		return { deploymentId: data.deployment_id };
+	}
+
+	async function prepareUpdate(params: PrepareUpdateParams): Promise<PrepareDeployResponse> {
+		if (!params.contractId) throw new Error('prepareUpdate: `contractId` is required');
+		if (!params.wasmFile && !params.repo) {
+			throw new Error('prepareUpdate: either `wasmFile` or `repo` is required');
+		}
+		const fd = new FormData();
+		fd.append('contract_id', params.contractId);
+		if (params.wasmFile) fd.append('wasm', params.wasmFile);
+		if (params.repo) {
+			fd.append('repo', params.repo);
+			fd.append('branch', params.branch ?? 'main');
+		}
+		// Always sent, always both: see PrepareUpdateParams.name.
+		fd.append('name', params.name);
+		fd.append('description', params.description);
+		if (params.owner) fd.append('owner', params.owner);
+		if (params.tag) fd.append('tag', params.tag);
+		fd.append('network', network);
+
+		const res = await fetch(`${serviceUrl}/api/prepare-update`, {
+			method: 'POST',
+			body: fd
+		});
+		if (!res.ok) throw new Error(`prepareUpdate: HTTP ${res.status} ${res.statusText}`);
+		const data = (await res.json()) as { deployment_id?: string; error?: string };
+		if (data.error) throw new Error(`prepareUpdate: ${data.error}`);
+		if (!data.deployment_id) throw new Error('prepareUpdate: missing deployment_id in response');
 		return { deploymentId: data.deployment_id };
 	}
 
@@ -586,6 +853,7 @@ export function createDeployerClient(
 		checkHealth,
 		listDeployedCodes,
 		prepareDeploy,
+		prepareUpdate,
 		subscribeLogs,
 		findContractAfter
 	};

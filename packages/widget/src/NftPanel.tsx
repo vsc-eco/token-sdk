@@ -9,7 +9,8 @@ import {
 	type NftClient,
 	type NftCollection,
 	type NftItem,
-	type NftMetadata
+	type NftMetadata,
+	type KnownContractCode
 } from '@vsc.eco/token-sdk';
 import { Modal } from './components/Modal.js';
 import { NftTransferForm } from './actions/NftTransferForm.js';
@@ -19,6 +20,8 @@ import { NftEditCollectionForm } from './actions/NftEditCollectionForm.js';
 import { NftIncreaseSupplyForm } from './actions/NftIncreaseSupplyForm.js';
 import { NftMintForm } from './actions/NftMintForm.js';
 import { MagiContractDeploy } from './MagiContractDeploy.js';
+import { MagiContractUpdate } from './MagiContractUpdate.js';
+import { useContractUpdates } from './useContractUpdates.js';
 import { UserSearch } from './components/UserSearch.js';
 import magiFallbackSvg from './assets/magi.svg';
 
@@ -62,6 +65,27 @@ export interface MagiNftPanelProps {
 	 * connected user, not for a wallet they're spectating).
 	 */
 	enableDeploy?: boolean;
+	/**
+	 * Offer an "Update code" action on the group header of the user's own
+	 * collections whose live bytecode is a published build of
+	 * `vsc-eco/magi_nft-contract` and for which a newer build exists.
+	 * Default `true`.
+	 *
+	 * Costs two GraphQL queries against the node when the panel shows owned
+	 * collections — the indexer carries neither the code CID nor the
+	 * chain-level owner, and an update needs both.
+	 *
+	 * Candidates are the collections this panel already marks as owned,
+	 * which is the collection's OWN owner field. A collection whose
+	 * chain-level owner is the user while its in-contract owner is somebody
+	 * else is not offered here; use `<MagiContractUpdate>` directly for that.
+	 */
+	enableUpdate?: boolean;
+	/**
+	 * Extra published builds to recognise, for a host running a fork of the
+	 * NFT contract. Appended to the SDK's own manifest.
+	 */
+	knownCodes?: readonly KnownContractCode[];
 	/** Override the deployer service URL. Defaults to `config.deployerUrl`. */
 	deployerUrl?: string;
 	/**
@@ -89,6 +113,7 @@ type ActionState =
 	| { kind: 'mint'; collection: NftItem['collection'] }
 	| { kind: 'mintMore'; item: NftItem }
 	| { kind: 'edit'; collection: NftItem['collection'] }
+	| { kind: 'update'; contractId: string }
 	| { kind: 'details'; item: NftItem }
 	| null;
 
@@ -177,6 +202,8 @@ export function MagiNftPanel(props: MagiNftPanelProps) {
 		viewAccount,
 		enableUserSearch = true,
 		enableDeploy = true,
+		enableUpdate = true,
+		knownCodes,
 		deployerUrl,
 		enableRefresh = true,
 		refreshSeq
@@ -523,6 +550,27 @@ export function MagiNftPanel(props: MagiNftPanelProps) {
 		onSuccess?.(txId);
 	}
 
+	// Which of the user's own collections could be rolled forward to a newer
+	// published build. Pre-filtered to owned groups so a wallet holding NFTs
+	// from dozens of collections does not ask the node about all of them;
+	// see the `enableUpdate` prop for what that trades away.
+	const updateCandidates = useMemo(
+		() =>
+			enableUpdate && !readOnly
+				? groups.filter((g) => isOwnedCollection(g, username)).map((g) => g.contractId)
+				: [],
+		[enableUpdate, readOnly, groups, username]
+	);
+	const { byContract: updatable } = useContractUpdates({
+		contractIds: updateCandidates,
+		tag: 'nft',
+		username,
+		config,
+		knownCodes,
+		enabled: enableUpdate && !readOnly,
+		refreshSeq: reloadTick
+	});
+
 	const rootClass = bare
 		? `magi-token-bare ${className ?? ''}`.trim()
 		: `magi-token ${className ?? ''}`.trim();
@@ -667,6 +715,19 @@ export function MagiNftPanel(props: MagiNftPanelProps) {
 									>
 										<MintIcon />
 									</button>
+									{updatable[g.contractId]?.eligible && (
+										<button
+											type="button"
+											className="magi-token-icon-btn"
+											title={`Update the contract code to ${updatable[g.contractId].status.latest?.repo}@${updatable[g.contractId].status.latest?.commit.slice(0, 8)}`}
+											onClick={(e) => {
+												e.stopPropagation();
+												setAction({ kind: 'update', contractId: g.contractId });
+											}}
+										>
+											<UpgradeIcon />
+										</button>
+									)}
 								</>
 							)}
 						</div>
@@ -796,6 +857,22 @@ export function MagiNftPanel(props: MagiNftPanelProps) {
 						if (ids.length > 0) handleSuccess(ids[ids.length - 1]);
 					}}
 					onClose={() => setAction(null)}
+				/>
+			)}
+			{!readOnly && action?.kind === 'update' && username && (
+				<MagiContractUpdate
+					contractId={action.contractId}
+					tag="nft"
+					username={username}
+					aioha={aioha}
+					onBroadcast={onBroadcast}
+					keyType={keyType}
+					config={config}
+					serviceUrl={deployerUrl}
+					knownCodes={knownCodes}
+					info={updatable[action.contractId]}
+					onClose={() => setAction(null)}
+					onSuccess={(r) => handleSuccess(r.txId)}
 				/>
 			)}
 			{!readOnly && action?.kind === 'batch' && username && (
@@ -1058,6 +1135,14 @@ function MintIcon() {
 		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
 			<line x1="12" y1="5" x2="12" y2="19" />
 			<line x1="5" y1="12" x2="19" y2="12" />
+		</svg>
+	);
+}
+function UpgradeIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+			<path d="M12 19V5" />
+			<path d="M5 12l7-7 7 7" />
 		</svg>
 	);
 }

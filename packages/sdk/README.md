@@ -126,6 +126,72 @@ for await (const evt of stream) {
 const contractId = await client.deployer.findContractAfter('alice', deployStartedAt);
 ```
 
+## Updating an existing contract
+
+`prepareUpdate` rebuilds a contract from source and returns the
+`vsc.update_contract` op plus the 10 HBD fee transfer to sign. The flow mirrors
+`prepareDeploy` — one call, then the SSE log stream.
+
+```ts
+const deployer = createDeployerClient({ config });
+const contracts = createContractProvider(config);
+
+// 1. What the chain holds today. `owner` here is the chain-level owner, the
+//    only authority an update accepts — NOT the admin account the contract
+//    keeps in its own state.
+const live = await contracts.getContract(contractId);
+
+// 2. Is its code one of ours, and is there anything newer?
+const status = contractCodeStatus(live.code, 'token');
+if (!status.updateAvailable) return;
+
+// 3. Nothing already queued. Two overlapping timelock windows clobber each
+//    other: the later row builds on the ACTIVE version, so it carries the old
+//    code forward and, maturing last, wins.
+if (await contracts.getPendingUpdate(contractId)) return;
+
+const target = status.latest!;
+const { deploymentId } = await deployer.prepareUpdate({
+  contractId,
+  repo: target.repo,
+  branch: target.branch,
+  name: live.name ?? '',             // resend both: an update overwrites them
+  description: live.description ?? '',
+  tag: 'token'
+});
+
+deployer.subscribeLogs(deploymentId, {
+  onResult: async (result) => {
+    const ops = substituteUpdateOps(result.operations!, username, config.network, {
+      contractId,
+      name: live.name ?? '',
+      description: live.description ?? '',
+      owner: live.owner ?? '',
+      code: [target.cid]            // refuse bytecode we did not publish
+    });
+    await aioha.signAndBroadcastTx(ops, KeyTypes.Active);
+  }
+});
+```
+
+Three things about this that are easy to get wrong:
+
+- **It queues, it does not apply.** `CONTRACT_UPDATE_TIMELOCK_BLOCKS` is 57,600
+  (~48 h) on mainnet, 30 (~90 s) on testnet. The old code keeps running until
+  the activation height.
+- **Name and description are overwritten unconditionally.** The node guards
+  `owner` with `if != ""` and `code` with the fee, but not these two. Send them
+  back as they stand or the contract comes back nameless.
+- **The 10 HBD fee is an L1 Hive transfer.** It leaves the signer's Hive
+  balance, not their Magi ledger, so L2 HBD does not pay it.
+
+Use `substituteUpdateOps`, not `substituteDeployerOps`: it adds payload checks
+the envelope cannot make — that the op targets the contract you asked about,
+that it does not transfer ownership, that the name and description survived, and
+that the built code is a CID you accept. The browser cannot recompute a CID from
+the wasm the deployer built, so that last check is the only thing that keeps a
+hostile deploy endpoint from getting arbitrary bytecode signed.
+
 ## Image resolution
 
 NFT images come from three sources, in priority order:

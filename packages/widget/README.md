@@ -116,6 +116,59 @@ import { MagiContractDeploy } from '@vsc.eco/token-widget';
 
 It posts a build request to `https://deploy.okinoko.io`, streams the build log via SSE (auto-scroll, word-wrap, stage pills, circular spinner during `building` / `waiting-contract`), polls the indexer for the new contract id (filtered by creator + creation timestamp so you only ever resolve to *your* deployment), and opens the init dialog with sensible defaults. Closing the dialog while in flight asks for confirmation.
 
+### Update widget
+
+Both panels offer an "Update code" arrow on the user's own contracts whose live
+bytecode is a published build of `vsc-eco/magi_token-contract` /
+`vsc-eco/magi_nft-contract` and for which a newer build exists. Everything else
+is left alone: a fork, a contract someone else owns, one already on the newest
+build, or one with an update already queued.
+
+```tsx
+<MagiTokenPanel
+  username="alice"
+  aioha={aioha}
+  enableUpdate                       // default true
+  knownCodes={myForkBuilds}          // optional: have a fork recognised too
+/>
+```
+
+The dialog can also be driven directly:
+
+```tsx
+import { MagiContractUpdate } from '@vsc.eco/token-widget';
+
+<MagiContractUpdate
+  contractId="vsc1…"
+  tag="token"
+  username="alice"
+  aioha={aioha}
+  onClose={() => setOpen(false)}
+/>
+```
+
+It names the commit the contract runs and the one it would move to, then says
+plainly what the user is signing up for: the update **queues** (about 48 hours
+on mainnet before the new code takes over), and the 10 HBD fee comes out of
+their Hive L1 balance now. Every precondition is re-checked inside the dialog,
+so a stale panel read cannot turn into a bad broadcast.
+
+Eligibility costs two GraphQL queries against the node per panel load, because
+the indexer carries neither the code CID nor the chain-level owner. Candidates
+are pre-filtered to the rows the panel already marks as owned — which is the
+contract's *own* owner field, so a contract whose chain-level owner is the user
+while its in-contract owner is someone else is not offered here. Use
+`<MagiContractUpdate>` directly for that case, or `useContractUpdates` to build
+your own affordance:
+
+```tsx
+const { byContract } = useContractUpdates({
+  contractIds, tag: 'nft', username, config
+});
+byContract[id].eligible   // offer it?
+byContract[id].reason     // why not, in one sentence
+```
+
 ## Theming
 
 CSS custom properties on `.magi-token` — see the [top-level README](../../README.md#theming) for the full variable list. **The default theme is Altera dark** — embed and you get the Magi look automatically. The light theme ships as an opt-in:
