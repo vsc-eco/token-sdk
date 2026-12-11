@@ -8,12 +8,15 @@ import {
 	type MagiConfig,
 	type NftClient,
 	type TokenBalance,
+	type KnownContractCode,
 	type TokenInfo
 } from '@vsc.eco/token-sdk';
 import { TokenTransferForm } from './actions/TokenTransferForm.js';
 import { TokenBurnForm } from './actions/TokenBurnForm.js';
 import { TokenMintForm } from './actions/TokenMintForm.js';
 import { MagiContractDeploy } from './MagiContractDeploy.js';
+import { MagiContractUpdate } from './MagiContractUpdate.js';
+import { useContractUpdates } from './useContractUpdates.js';
 import { RefreshButton } from './NftPanel.js';
 import { UserSearch } from './components/UserSearch.js';
 
@@ -40,6 +43,26 @@ export interface MagiTokenPanelProps {
 	enableUserSearch?: boolean;
 	/** Render a "Deploy token" button in the panel header. Default `true`. */
 	enableDeploy?: boolean;
+	/**
+	 * Offer an "Update code" action on the user's own token contracts whose
+	 * live bytecode is a published build of `vsc-eco/magi_token-contract` and
+	 * for which a newer build exists. Default `true`.
+	 *
+	 * Costs two GraphQL queries against the node when the panel has owned
+	 * rows — the indexer carries neither the code CID nor the chain-level
+	 * owner, and both are needed before an update can be offered.
+	 *
+	 * The candidate set is the rows this panel already marks as owned, which
+	 * is the contract's OWN admin account. A contract whose chain-level owner
+	 * is the user while its in-contract owner is somebody else is therefore
+	 * not offered here; use `<MagiContractUpdate>` directly for that.
+	 */
+	enableUpdate?: boolean;
+	/**
+	 * Extra published builds to recognise, for a host running a fork of the
+	 * token contract. Appended to the SDK's own manifest.
+	 */
+	knownCodes?: readonly KnownContractCode[];
 	/** Override the deployer service URL. Defaults to `config.deployerUrl`. */
 	deployerUrl?: string;
 	/** Render a refresh button in the panel's top-right corner. Default `true`. */
@@ -52,6 +75,7 @@ type ActionState =
 	| { kind: 'send'; row: TokenBalance & { info: TokenInfo } }
 	| { kind: 'burn'; row: TokenBalance & { info: TokenInfo } }
 	| { kind: 'mint'; row: TokenBalance & { info: TokenInfo } }
+	| { kind: 'update'; row: TokenBalance & { info: TokenInfo } }
 	| null;
 
 function isOwnedToken(info: TokenInfo, username: string | undefined): boolean {
@@ -76,6 +100,8 @@ export function MagiTokenPanel(props: MagiTokenPanelProps) {
 		viewAccount,
 		enableUserSearch = true,
 		enableDeploy = true,
+		enableUpdate = true,
+		knownCodes,
 		deployerUrl,
 		enableRefresh = true,
 		refreshSeq
@@ -160,6 +186,29 @@ export function MagiTokenPanel(props: MagiTokenPanelProps) {
 		setReloadTick((n) => n + 1);
 		onSuccess?.(txId);
 	}
+
+	// Which of the user's own token contracts could be rolled forward to a
+	// newer published build. Candidates are pre-filtered to owned rows so a
+	// wallet holding dozens of tokens does not ask the node about all of
+	// them; see the `enableUpdate` prop for what that trades away.
+	const updateCandidates = useMemo(
+		() =>
+			enableUpdate && !readOnly
+				? (rows ?? [])
+						.filter((r) => isOwnedToken(r.info, username))
+						.map((r) => r.contractId)
+				: [],
+		[enableUpdate, readOnly, rows, username]
+	);
+	const { byContract: updatable } = useContractUpdates({
+		contractIds: updateCandidates,
+		tag: 'token',
+		username,
+		config,
+		knownCodes,
+		enabled: enableUpdate && !readOnly,
+		refreshSeq: reloadTick
+	});
 
 	const rootClass = bare
 		? `magi-token-bare ${className ?? ''}`.trim()
@@ -255,6 +304,16 @@ export function MagiTokenPanel(props: MagiTokenPanelProps) {
 											<MintIcon />
 										</button>
 									)}
+									{updatable[row.contractId]?.eligible && (
+										<button
+											type="button"
+											className="magi-token-icon-btn"
+											title={`Update the contract code to ${updatable[row.contractId].status.latest?.repo}@${updatable[row.contractId].status.latest?.commit.slice(0, 8)}`}
+											onClick={() => setAction({ kind: 'update', row })}
+										>
+											<UpgradeIcon />
+										</button>
+									)}
 									<button
 										type="button"
 										className="magi-token-icon-btn"
@@ -316,6 +375,22 @@ export function MagiTokenPanel(props: MagiTokenPanelProps) {
 					onClose={() => setAction(null)}
 				/>
 			)}
+			{!readOnly && action?.kind === 'update' && username && (
+				<MagiContractUpdate
+					contractId={action.row.contractId}
+					tag="token"
+					username={username}
+					aioha={aioha}
+					onBroadcast={onBroadcast}
+					keyType={keyType}
+					config={config}
+					serviceUrl={deployerUrl}
+					knownCodes={knownCodes}
+					info={updatable[action.row.contractId]}
+					onClose={() => setAction(null)}
+					onSuccess={(r) => handleSuccess(r.txId)}
+				/>
+			)}
 			{!readOnly && action?.kind === 'burn' && username && (
 				<TokenBurnForm
 					client={client}
@@ -343,6 +418,14 @@ function MintIcon() {
 		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
 			<line x1="12" y1="5" x2="12" y2="19" />
 			<line x1="5" y1="12" x2="19" y2="12" />
+		</svg>
+	);
+}
+function UpgradeIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+			<path d="M12 19V5" />
+			<path d="M5 12l7-7 7 7" />
 		</svg>
 	);
 }

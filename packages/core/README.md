@@ -115,6 +115,35 @@ const { op } = buildTokenTransfer(
 );
 ```
 
+## Contract-code provenance
+
+A contract's on-chain `code` is a CID and nothing more — the chain does not
+record which source it was built from. `KNOWN_CONTRACT_CODES` maps the CIDs of
+every published build of `vsc-eco/magi_token-contract` and
+`vsc-eco/magi_nft-contract` back to the commit that produces them, reproduced
+with the Magi deployer's pinned toolchain (see `scripts/code-manifest/` in the
+repo).
+
+```ts
+import { contractCodeStatus, isKnownContractCode } from '@vsc.eco/token-core';
+
+isKnownContractCode(contract.code);          // is this one of our builds?
+
+const s = contractCodeStatus(contract.code, 'token');
+s.known?.commit        // which commit it runs
+s.commitsBehind        // how far behind main, or null if unrecognised
+s.latest               // the newest published build
+s.updateAvailable      // true when an update would change the bytecode
+```
+
+This is what gates the update flow in `@vsc.eco/token-widget`: a contract whose
+code is unrecognised is never offered an update, because replacing a fork's
+bytecode with our source changes its storage layout and its ABI underneath
+whatever it is holding. Pass an `extra` array of your own `KnownContractCode`
+entries to have a fork recognised too.
+
+An out-of-date manifest fails closed — the newest build is simply not offered.
+
 ## Helpers
 
 - `normalizeHiveAccount(input)` — accepts `username`, `@username`, or `hive:username` and always returns `hive:username`.

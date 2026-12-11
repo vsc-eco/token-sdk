@@ -1,6 +1,20 @@
 export * from './types/index.js';
 export { TokenAmount } from './currency/TokenAmount.js';
 export {
+	KNOWN_CONTRACT_CODES,
+	CODE_MANIFEST_GENERATED_AT,
+	findKnownContractCode,
+	isKnownContractCode,
+	knownContractCodes,
+	latestContractCode,
+	contractCodeStatus
+} from './codes/index.js';
+export type {
+	ContractCodeTag,
+	KnownContractCode,
+	ContractCodeStatus
+} from './codes/index.js';
+export {
 	buildVscCallOp,
 	normalizeHiveAccount,
 	isValidHiveUsername

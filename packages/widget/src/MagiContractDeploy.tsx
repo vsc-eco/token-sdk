@@ -771,7 +771,7 @@ function DeployProgress({
  * yanked back down by the next log line. Long lines wrap inside the
  * pane instead of producing a horizontal scrollbar.
  */
-function DeployLogPane({ logs }: { logs: DeployLogEntry[] }) {
+export function DeployLogPane({ logs }: { logs: DeployLogEntry[] }) {
 	const ref = useRef<HTMLPreElement>(null);
 	const stickRef = useRef(true);
 
