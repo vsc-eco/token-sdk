@@ -1,5 +1,10 @@
 import type { CustomJsonOp, MagiNetwork, VscCall } from '../types/index.js';
-import { buildVscCallOp, normalizeHiveAccount } from './vsc.js';
+import { buildVscCallOp } from './vsc.js';
+// Accounts, not just Hive names: a Magi balance can belong to an Ethereum or
+// a Bitcoin wallet, and a contract stores whatever DID it is given verbatim.
+// `normalizeHiveAccount` turned `0xabc…` into `hive:0xabc…`, which credits an
+// account nobody holds a key for.
+import { normalizeMagiAccount } from './account.js';
 
 /**
  * Operation builders for the Magi Token (ERC-20) contract. Same shape as the
@@ -74,7 +79,7 @@ export interface TokenTransferParams {
 	amount: string;
 }
 export function buildTokenTransfer(ctx: TokenOpContext, p: TokenTransferParams): TokenOpBundle {
-	return bundle(ctx, 'transfer', { to: normalizeHiveAccount(p.to), amount: p.amount });
+	return bundle(ctx, 'transfer', { to: normalizeMagiAccount(p.to), amount: p.amount });
 }
 
 /** Pull `amount` (smallest units) from `from` to `to` using a prior allowance. */
@@ -88,8 +93,8 @@ export function buildTokenTransferFrom(
 	p: TokenTransferFromParams
 ): TokenOpBundle {
 	return bundle(ctx, 'transferFrom', {
-		from: normalizeHiveAccount(p.from),
-		to: normalizeHiveAccount(p.to),
+		from: normalizeMagiAccount(p.from),
+		to: normalizeMagiAccount(p.to),
 		amount: p.amount
 	});
 }
@@ -100,7 +105,7 @@ export interface TokenApproveParams {
 	amount: string;
 }
 export function buildTokenApprove(ctx: TokenOpContext, p: TokenApproveParams): TokenOpBundle {
-	return bundle(ctx, 'approve', { spender: normalizeHiveAccount(p.spender), amount: p.amount });
+	return bundle(ctx, 'approve', { spender: normalizeMagiAccount(p.spender), amount: p.amount });
 }
 
 /** Bump spender's allowance by `amount` (smallest units). */
@@ -109,7 +114,7 @@ export function buildTokenIncreaseAllowance(
 	p: { spender: string; amount: string }
 ): TokenOpBundle {
 	return bundle(ctx, 'increaseAllowance', {
-		spender: normalizeHiveAccount(p.spender),
+		spender: normalizeMagiAccount(p.spender),
 		amount: p.amount
 	});
 }
@@ -120,7 +125,7 @@ export function buildTokenDecreaseAllowance(
 	p: { spender: string; amount: string }
 ): TokenOpBundle {
 	return bundle(ctx, 'decreaseAllowance', {
-		spender: normalizeHiveAccount(p.spender),
+		spender: normalizeMagiAccount(p.spender),
 		amount: p.amount
 	});
 }
@@ -130,7 +135,7 @@ export function buildTokenChangeOwner(
 	ctx: TokenOpContext,
 	p: { newOwner: string }
 ): TokenOpBundle {
-	return bundle(ctx, 'changeOwner', { newOwner: normalizeHiveAccount(p.newOwner) });
+	return bundle(ctx, 'changeOwner', { newOwner: normalizeMagiAccount(p.newOwner) });
 }
 
 /** Owner-only: pause / unpause all transfers. */
